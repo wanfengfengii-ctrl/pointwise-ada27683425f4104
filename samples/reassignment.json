@@ -1,0 +1,27 @@
+{
+  "source": {
+    "lesson": {
+      "course_id": "fitting",
+      "width": 3,
+      "height": 1,
+      "required": [[0, 0]],
+      "suggested": [[0, 0]]
+    },
+    "face": "front",
+    "trial_cell": [0, 0],
+    "desk_cell": [0, 0]
+  },
+  "target": {
+    "lesson": {
+      "course_id": "fitting",
+      "width": 3,
+      "height": 1,
+      "required": [[0, 0], [0, 1]],
+      "suggested": [[0, 1], [0, 0]]
+    },
+    "face": "back",
+    "canonical_cell": [0, 0],
+    "desk_cell": [0, 2],
+    "other_desk_cell": [0, 1]
+  }
+}

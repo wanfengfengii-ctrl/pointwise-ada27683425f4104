@@ -19,6 +19,7 @@ class Mount:
     desk_id: str
     claim_id: str
     face: str
+    trial_cell: Cell | None = None
 
 
 def _convert(grid: Grid, face: str, cell: Cell) -> Cell:

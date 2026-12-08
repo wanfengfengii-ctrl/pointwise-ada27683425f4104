@@ -3,5 +3,12 @@
   "kind": "cli",
   "setup": [],
   "verify": ["python3", "-B", "check_project.py"],
-  "demo": ["python3", "-B", "-m", "unittest", "-v", "tests.test_runtime.RuntimeTests.test_sample_workday"]
+  "demo": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "-v",
+    "tests.test_reassignment.ReassignmentDrillTests.test_full_drill_with_lost_reply_and_standalone_finish"
+  ]
 }

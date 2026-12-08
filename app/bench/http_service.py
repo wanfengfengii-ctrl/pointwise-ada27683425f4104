@@ -15,9 +15,20 @@ from app.marks.admission import OutsidePattern, WrongDesk, require_own_desk
 from app.marks.receipts import ReceiptConflict, ReceiptNotFound, get_original_receipt
 from app.marks.recording import OccupiedHole, record_mark
 from app.marks.store import initialize_mark_store
+from app.reassign.gating import PendingVerification
+from app.reassign.service import (
+    ReassignmentConflict,
+    ReassignmentNotFound,
+    ReassignmentRequest,
+    get_reassignment_record,
+    receive_reassignment,
+    submit_reassignment,
+)
+from app.reassign.store import initialize_reassign_store
 from app.review.queries import get_piece_review, review_response
 from app.review.store import initialize_review_store
 from app.templates.drafts import InvalidDraft
+from app.templates.geometry import Cell
 from app.templates.releases import UnknownRelease, publish_release
 from app.templates.store import initialize_template_store
 
@@ -35,16 +46,27 @@ ERRORS = {
     InvalidDraft: (422, 'invalid_draft'),
     InvalidFace: (422, 'invalid_face'),
     OutsidePattern: (422, 'outside_pattern'),
+    ReassignmentRequest: (422, 'invalid_reassignment'),
     UnknownRelease: (404, 'unknown_release'),
     UnknownFrame: (404, 'unknown_frame'),
     ReceiptNotFound: (404, 'receipt_not_found'),
     PieceNotFound: (404, 'piece_not_found'),
+    ReassignmentNotFound: (404, 'reassignment_not_found'),
     RouteNotFound: (404, 'route_not_found'),
     ClaimConflict: (409, 'claim_conflict'),
     WrongDesk: (409, 'wrong_desk'),
     ReceiptConflict: (409, 'receipt_conflict'),
     OccupiedHole: (409, 'occupied_hole'),
+    ReassignmentConflict: (409, 'reassignment_conflict'),
 }
+
+REASSIGNMENT_FIELDS = (
+    'reassignment_id',
+    'source_frame_id',
+    'source_request_id',
+    'target_frame_id',
+    'target_cell',
+)
 
 
 def open_desk_database(database: str) -> sqlite3.Connection:
@@ -66,6 +88,7 @@ def initialize_desk_database(database: str) -> None:
         initialize_mark_store(db)
         initialize_finish_store(db)
         initialize_review_store(db)
+        initialize_reassign_store(db)
 
 
 def _text(value: object, name: str) -> str:
@@ -75,6 +98,12 @@ def _text(value: object, name: str) -> str:
         value.encode('utf-8')
     except UnicodeError as error:
         raise InvalidRequest(f'{name} is not valid Unicode') from error
+    return value
+
+
+def _reassign_text(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ReassignmentRequest(f'{name} must be a nonempty string')
     return value
 
 
@@ -89,6 +118,12 @@ class DeskRequestHandler(BaseHTTPRequestHandler):
         try:
             with closing(open_desk_database(self.server.database)) as db:
                 result = self._dispatch(db, method)
+        except PendingVerification as error:
+            result = (202, {
+                'error': 'pending_verification',
+                'message': str(error),
+                'reassignment_id': error.reassignment_id,
+            })
         except IncompletePiece as error:
             result = (409, {
                 'error': 'missing_holes',
@@ -115,19 +150,19 @@ class DeskRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
 
-    def _payload(self, *required: str) -> dict:
+    def _payload(self, *required: str, error_cls=InvalidRequest) -> dict:
         try:
             length = int(self.headers.get('Content-Length', '0'))
             if length < 1:
                 raise ValueError('expected a body')
             body = json.loads(self.rfile.read(length).decode('utf-8'))
         except (UnicodeError, ValueError) as error:
-            raise InvalidRequest('body must be a UTF-8 JSON object') from error
+            raise error_cls('body must be a UTF-8 JSON object') from error
         if not isinstance(body, dict):
-            raise InvalidRequest('body must be a JSON object')
+            raise error_cls('body must be a JSON object')
         missing = [name for name in required if name not in body]
         if missing:
-            raise InvalidRequest('missing fields: ' + ', '.join(missing))
+            raise error_cls('missing fields: ' + ', '.join(missing))
         return body
 
     def _dispatch(self, db: sqlite3.Connection, method: str) -> tuple[int, dict] | None:
@@ -149,10 +184,16 @@ class DeskRequestHandler(BaseHTTPRequestHandler):
             fields = self._payload('release_id', 'desk_id', 'claim_id', 'face')
             desk_id = _text(fields['desk_id'], 'desk_id')
             require_own_desk(self.server.desk_id, desk_id)
-            claim = claim_frame(
-                db, _text(fields['release_id'], 'release_id'), desk_id,
-                _text(fields['claim_id'], 'claim_id'), _text(fields['face'], 'face'),
-            )
+            try:
+                claim = claim_frame(
+                    db, _text(fields['release_id'], 'release_id'), desk_id,
+                    _text(fields['claim_id'], 'claim_id'), _text(fields['face'], 'face'),
+                    fields.get('trial_cell'),
+                )
+            except ClaimConflict:
+                raise
+            except ValueError as error:
+                raise OutsidePattern(str(error)) from error
             return 201, claim.response()
 
         if len(path) == 3 and path[0] == 'frames' and method == 'POST':
@@ -162,6 +203,16 @@ class DeskRequestHandler(BaseHTTPRequestHandler):
                 fields = self._payload('request_id')
                 piece = issue_piece(db, path[1], _text(fields['request_id'], 'request_id'))
                 return 200, piece_response(piece)
+
+        if method == 'POST' and path == ('reassignments',):
+            return self._reassignment(db)
+
+        if method == 'POST' and path == ('peer', 'reassignments'):
+            fields = self._reassignment_payload(peer=True)
+            return receive_reassignment(db, fields)
+
+        if method == 'GET' and len(path) == 2 and path[0] == 'reassignments':
+            return get_reassignment_record(db, path[1])
 
         if method == 'GET':
             if len(path) == 4 and path[0] == 'frames' and path[2] == 'marks':
@@ -177,6 +228,39 @@ class DeskRequestHandler(BaseHTTPRequestHandler):
                 return 200, course_pieces_response(db, _text(course_ids[0], 'course_id'))
         raise RouteNotFound('route does not exist')
 
+    def _reassignment_payload(self, *, peer: bool) -> dict:
+        fields = self._payload(*REASSIGNMENT_FIELDS, error_cls=ReassignmentRequest)
+        normalized = {}
+        for name in REASSIGNMENT_FIELDS:
+            if name == 'target_cell':
+                try:
+                    normalized[name] = Cell.from_pair(fields[name])
+                except ValueError as error:
+                    raise ReassignmentRequest(str(error)) from error
+            else:
+                normalized[name] = _reassign_text(fields[name], name)
+        if peer:
+            for name in ('course_id', 'width', 'height', 'source_receipt'):
+                if name not in fields:
+                    raise ReassignmentRequest(f'missing fields: {name}')
+            if (
+                not isinstance(fields['course_id'], str)
+                or not fields['course_id'].strip()
+                or type(fields['width']) is not int
+                or type(fields['height']) is not int
+                or not isinstance(fields['source_receipt'], dict)
+            ):
+                raise ReassignmentRequest('invalid peer reassignment fields')
+            normalized['course_id'] = fields['course_id']
+            normalized['width'] = fields['width']
+            normalized['height'] = fields['height']
+            normalized['source_receipt'] = fields['source_receipt']
+        return normalized
+
+    def _reassignment(self, db: sqlite3.Connection) -> tuple[int, dict]:
+        fields = self._reassignment_payload(peer=False)
+        return submit_reassignment(db, fields, self.server.peer_url)
+
     def _mark(self, db: sqlite3.Connection, frame_id: str) -> tuple[int, dict] | None:
         fields = self._payload('request_id', 'desk_id', 'desk_cell')
         request_id = _text(fields['request_id'], 'request_id')
@@ -190,7 +274,8 @@ class DeskRequestHandler(BaseHTTPRequestHandler):
 
 
 def serve_desk(
-    database: str, desk_id: str, port: int, *, before_mark=None, after_mark=None
+    database: str, desk_id: str, port: int, *,
+    before_mark=None, after_mark=None, peer_url=None,
 ) -> None:
     desk_id = _text(desk_id, 'desk_id')
     initialize_desk_database(database)
@@ -199,6 +284,7 @@ def serve_desk(
         server.desk_id = desk_id
         server.before_mark = before_mark
         server.after_mark = after_mark
+        server.peer_url = peer_url
         print(json.dumps({'desk_id': desk_id, 'port': server.server_port}), flush=True)
         server.serve_forever()
 
@@ -208,8 +294,11 @@ def main() -> None:
     parser.add_argument('--database', required=True)
     parser.add_argument('--desk', required=True)
     parser.add_argument('--port', type=int, default=0)
+    parser.add_argument('--peer-url', default=None)
     args = parser.parse_args()
-    serve_desk(args.database, args.desk, args.port)
+    serve_desk(
+        args.database, args.desk, args.port, peer_url=args.peer_url,
+    )
 
 
 if __name__ == '__main__':

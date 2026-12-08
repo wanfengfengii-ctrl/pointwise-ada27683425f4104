@@ -14,6 +14,10 @@ class Inspection:
         return not self.missing
 
 
-def inspect_required_holes(pattern: IssuedPattern, progress: MarkProgress) -> Inspection:
-    remaining = pattern.holes.required - progress.occupied
+def inspect_required_holes(
+    pattern: IssuedPattern,
+    progress: MarkProgress,
+    external: frozenset[Cell] = frozenset(),
+) -> Inspection:
+    remaining = pattern.holes.required - progress.occupied - external
     return Inspection(tuple(cell for cell in pattern.holes.suggested if cell in remaining))

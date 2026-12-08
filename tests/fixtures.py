@@ -49,21 +49,25 @@ class MarkGate:
 
 
 class DeskProcess:
-    def __init__(self, directory: Path, desk_id: str):
+    def __init__(self, directory: Path, desk_id: str, peer_url: str | None = None):
         self.desk_id = desk_id
         self.database = directory / f'{desk_id}.sqlite3'
         gates = directory / f'{desk_id}-gates'
-        gates.mkdir()
+        gates.mkdir(exist_ok=True)
         self.gate = MarkGate(gates)
+        self.peer_url = peer_url
         self.process = None
         self.port = None
 
     def start(self) -> None:
         if self.process is not None:
             raise RuntimeError('desk is already started')
+        command = [sys.executable, '-B', '-m', 'tests.fixtures', str(self.database),
+                   self.desk_id, str(self.gate.directory)]
+        if self.peer_url is not None:
+            command.extend(('--peer-url', self.peer_url))
         self.process = subprocess.Popen(
-            [sys.executable, '-B', '-m', 'tests.fixtures', str(self.database),
-             self.desk_id, str(self.gate.directory)],
+            command,
             cwd=ROOT, stdout=subprocess.PIPE, text=True, encoding='utf-8',
         )
         ready = queue.Queue()
@@ -98,7 +102,9 @@ class DeskProcess:
             self.port = None
 
     def restart(self) -> None:
+        peer_url = self.peer_url
         self.stop()
+        self.peer_url = peer_url
         self.start()
 
     def deliver(self, request: Request) -> tuple[int, dict]:
@@ -158,8 +164,10 @@ class DeskTestCase(unittest.TestCase):
         self.directory = Path(temporary.name)
         self.desk = self.start_desk('front')
 
-    def start_desk(self, desk_id: str) -> DeskProcess:
-        desk = DeskProcess(self.directory, desk_id)
+    def start_desk(
+        self, desk_id: str, *, peer_url: str | None = None
+    ) -> DeskProcess:
+        desk = DeskProcess(self.directory, desk_id, peer_url)
         self.addCleanup(desk.stop)
         desk.start()
         return desk
@@ -189,9 +197,16 @@ class DeskTestCase(unittest.TestCase):
 
 
 def _worker() -> None:
-    database, desk_id, gate_directory = sys.argv[1:]
+    database, desk_id, gate_directory = sys.argv[1:4]
     gate = MarkGate(Path(gate_directory))
-    serve_desk(database, desk_id, 0, before_mark=gate.before_mark, after_mark=gate.after_mark)
+    parser_peer = None
+    if '--peer-url' in sys.argv:
+        parser_peer = sys.argv[sys.argv.index('--peer-url') + 1]
+    serve_desk(
+        database, desk_id, 0,
+        before_mark=gate.before_mark, after_mark=gate.after_mark,
+        peer_url=parser_peer,
+    )
 
 
 if __name__ == '__main__':

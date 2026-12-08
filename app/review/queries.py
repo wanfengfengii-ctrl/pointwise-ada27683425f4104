@@ -21,7 +21,7 @@ def get_piece_review(db: sqlite3.Connection, piece_id: str) -> ReviewWorksheet:
 
 def review_response(worksheet: ReviewWorksheet) -> dict:
     comparison = worksheet.comparison
-    return {
+    body = {
         'piece_id': worksheet.piece_id,
         'course_id': worksheet.course_id,
         'release_id': worksheet.release_id,
@@ -29,3 +29,13 @@ def review_response(worksheet: ReviewWorksheet) -> dict:
         'actual': [cell.pair() for cell in comparison.actual],
         'deviations': list(comparison.deviations),
     }
+    if worksheet.external:
+        body['external'] = [
+            {
+                'canonical_cell': source.canonical_cell.pair(),
+                'reassignment_id': source.reassignment_id,
+                'receipt': source.receipt,
+            }
+            for source in worksheet.external
+        ]
+    return body

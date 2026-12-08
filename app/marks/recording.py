@@ -2,9 +2,10 @@ import sqlite3
 
 from app.bench.intake import get_mount
 from app.marks.admission import require_own_desk, resolve_required_hole
-from app.marks.progress import next_actual_sequence, read_progress
+from app.marks.progress import next_sequence_overall, read_progress
 from app.marks.receipts import build_receipt, resolve_replay
 from app.marks.store import ActualMark, fetch_mark_for_request, insert_mark
+from app.reassign.gating import external_occupied_cells, gate_new_mark
 from app.templates.releases import get_release
 
 
@@ -25,10 +26,11 @@ def record_mark(
 
         pattern = get_release(db, mount.release_id)
         local, canonical = resolve_required_hole(mount, pattern, desk_cell)
+        gate_new_mark(db, mount, canonical)
         progress = read_progress(db, frame_id)
-        if canonical in progress.occupied:
+        if canonical in progress.occupied or canonical in external_occupied_cells(db, frame_id):
             raise OccupiedHole('this physical hole already has a successful mark')
-        sequence = next_actual_sequence(progress)
+        sequence = next_sequence_overall(db, frame_id)
         receipt = build_receipt(mount, request_id, local, canonical, sequence)
         insert_mark(db, ActualMark(frame_id, request_id, desk_id, local, canonical, sequence, receipt))
         return receipt

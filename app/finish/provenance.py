@@ -21,6 +21,20 @@ class PieceSource:
         }
 
 
+@dataclass(frozen=True)
+class ExternalPieceSource:
+    canonical_cell: Cell
+    reassignment_id: str
+    receipt: dict
+
+    def response(self) -> dict:
+        return {
+            'canonical_cell': self.canonical_cell.pair(),
+            'reassignment_id': self.reassignment_id,
+            'receipt': self.receipt,
+        }
+
+
 def freeze_mark_sources(progress: MarkProgress) -> tuple[PieceSource, ...]:
     return tuple(
         PieceSource(mark.actual_sequence, mark.canonical_cell, mark.desk_cell, mark.receipt)
@@ -28,17 +42,39 @@ def freeze_mark_sources(progress: MarkProgress) -> tuple[PieceSource, ...]:
     )
 
 
-def encode_piece_sources(sources: tuple[PieceSource, ...]) -> str:
+def freeze_external_sources(records) -> tuple[ExternalPieceSource, ...]:
+    return tuple(
+        ExternalPieceSource(
+            record.target_cell,
+            record.reassignment_id,
+            record.source_receipt,
+        )
+        for record in records
+    )
+
+
+def encode_piece_sources(sources: tuple) -> str:
     return json.dumps([source.response() for source in sources])
 
 
-def decode_piece_sources(value: str) -> tuple[PieceSource, ...]:
-    return tuple(
-        PieceSource(
-            item['actual_sequence'],
-            Cell.from_pair(item['canonical_cell']),
-            Cell.from_pair(item['desk_cell']),
-            item['receipt'],
-        )
-        for item in json.loads(value)
-    )
+def decode_piece_sources(value: str) -> tuple:
+    decoded = []
+    for item in json.loads(value):
+        if 'reassignment_id' in item:
+            decoded.append(
+                ExternalPieceSource(
+                    Cell.from_pair(item['canonical_cell']),
+                    item['reassignment_id'],
+                    item['receipt'],
+                )
+            )
+        else:
+            decoded.append(
+                PieceSource(
+                    item['actual_sequence'],
+                    Cell.from_pair(item['canonical_cell']),
+                    Cell.from_pair(item['desk_cell']),
+                    item['receipt'],
+                )
+            )
+    return tuple(decoded)
